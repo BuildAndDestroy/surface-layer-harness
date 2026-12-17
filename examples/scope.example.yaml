@@ -1,10 +1,30 @@
 # Example engagement used while developing the harness. Copy it to engagements/<id>/scope.yaml.
 # Public bug-bounty / own-company targets only; keep mode passive or standard for these.
+#
+# Provider keys (subfinder, Shodan, Censys, and the other sources in
+# examples/provider-config.example.yaml) do not go in this file. Keep them in the
+# engagement-level provider-config.yaml beside scope.yaml:
+# engagements/<id>/provider-config.yaml. The harness mounts
+# ~/.config/subfinder/provider-config.yaml when that file exists, and reads other API
+# keys from the environment. Check the engagement file and the environment before
+# calling a key missing. Never paste keys into scope.yaml.
 engagement: harness-testing
 client: "Harness development"
+model: grok-4.7          # AI model running this harness
+# Optional. Parent story key for this engagement's harness subtask. If jira.parent is
+# absent, the boss stops and asks for it; it does not guess or skip the subtask.
+# The subtask summary starts with "Attack Surface - Test Model <model name>"
+# (example: Attack Surface - Test Model grok 4.7), then the engagement id, run id,
+# and short SHA.
+# jira:
+#   parent: PROJ-100
 authorization:
-  reference: "internal testing - public bug bounty programs / own company"
-  active_testing: false
+  reference: "internal testing - public bug bounty programs / own company"  # required
+  window: "YYYY-MM-DD to YYYY-MM-DD"
+  # A missing window is not inside the window. Stop and ask the human whether that is
+  # intentional before new-run or any scan. If the window is set and today is outside
+  # it, stop. Only the human edits authorization.
+  active_testing: false  # must be true before active mode
 defaults:
   mode: standard
   depth: 1

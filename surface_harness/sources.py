@@ -72,6 +72,7 @@ async def crtsh(client, apex_name, cfg):
 async def certspotter(client, apex_name, cfg):
     headers = {}
     if "certspotter" in cfg.keys:
+        cfg.note_token("certspotter")
         headers["Authorization"] = f"Bearer {cfg.keys['certspotter']}"
     data = await get_json(
         client, "https://api.certspotter.com/v1/issuances",
@@ -89,7 +90,10 @@ async def hackertarget(client, apex_name, cfg):
 
 
 async def otx(client, apex_name, cfg):
-    headers = {"X-OTX-API-KEY": cfg.keys["otx"]} if "otx" in cfg.keys else {}
+    headers = {}
+    if "otx" in cfg.keys:
+        cfg.note_token("otx")
+        headers["X-OTX-API-KEY"] = cfg.keys["otx"]
     data = await get_json(
         client, f"https://otx.alienvault.com/api/v1/indicators/domain/{apex_name}/passive_dns",
         headers=headers, timeout=60,
@@ -110,6 +114,7 @@ async def wayback(client, apex_name, cfg):
 
 
 async def securitytrails(client, apex_name, cfg):
+    cfg.note_token("securitytrails")
     data = await get_json(
         client, f"https://api.securitytrails.com/v1/domain/{apex_name}/subdomains",
         headers={"APIKEY": cfg.keys["securitytrails"]}, timeout=60,
@@ -118,6 +123,7 @@ async def securitytrails(client, apex_name, cfg):
 
 
 async def virustotal(client, apex_name, cfg):
+    cfg.note_token("virustotal")
     names: set[str] = set()
     url = f"https://www.virustotal.com/api/v3/domains/{apex_name}/subdomains?limit=40"
     for _ in range(10):  # 10 pages max on free tier

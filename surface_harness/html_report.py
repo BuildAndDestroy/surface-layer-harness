@@ -23,6 +23,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .report import format_tokens, format_tools
+
 # What to do about each kind of raw harness finding (the analyst's recommendation wins when
 # a finding has been triaged). Keep these to one imperative sentence.
 PLAYBOOK: dict[str, str] = {
@@ -90,8 +92,13 @@ def _data(doc: dict) -> dict[str, Any]:
               "area": r.get("area") or "", "adds": r.get("adds") or "", "needs": r.get("needs") or "",
               "enable": r.get("enable") or "", "url": r.get("url") or "", "targets": r.get("targets") or [],
               "reasons": r.get("reasons") or []} for r in doc.get("tool_recommendations") or []]
+    usage = doc.get("usage") or {}
     return {
-        "meta": {"client": e.get("client"), "engagement": e.get("id"), "run": doc.get("run"),
+        "meta": {"client": e.get("client"), "engagement": e.get("id"),
+                 "model": usage.get("model") or e.get("model") or "",
+                 "tokens": format_tokens(usage.get("tokens_used")),
+                 "tools_called": format_tools(usage.get("tools_called")),
+                 "run": doc.get("run"),
                  "generated": doc.get("generated_at"), "authorization": auth.get("reference"),
                  "window": auth.get("window"), "active": bool(auth.get("active_testing"))},
         "targets": targets, "actions": actions, "raw": raw, "scope": scope, "blocked": blocked,
@@ -248,7 +255,9 @@ function ticket(a){
 function header(){
   document.getElementById("h1").textContent = (D.meta.client || "Engagement") + ": attack surface work queue";
   document.getElementById("sub").textContent = [
-    "Engagement " + D.meta.engagement, D.meta.run ? "run " + D.meta.run : null, "generated " + (D.meta.generated || "").slice(0,16).replace("T"," "),
+    "Engagement " + D.meta.engagement, "model " + (D.meta.model || "not recorded"),
+    "tokens " + (D.meta.tokens || "none"), "tools " + (D.meta.tools_called || "none"),
+    D.meta.run ? "run " + D.meta.run : null, "generated " + (D.meta.generated || "").slice(0,16).replace("T"," "),
     "authorization: " + (D.meta.authorization || "none recorded"), D.meta.window ? "window " + D.meta.window : null,
     "active testing " + (D.meta.active ? "permitted" : "not permitted"),
   ].filter(Boolean).join(" · ");

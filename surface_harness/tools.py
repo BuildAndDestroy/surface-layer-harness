@@ -32,6 +32,7 @@ class ToolRunner:
         self.mode = mode
         self.image = image
         self.log = log
+        self.calls: list[dict] = []  # tools actually executed: {tool, backend, ok}
         self._docker_ok: bool | None = None
         self._cache: dict[str, str | None] = {}
 
@@ -120,10 +121,24 @@ class ToolRunner:
             except TimeoutError:
                 proc.kill()
                 await proc.wait()
-                return ToolResult(False, "", f"{tool} timed out after {timeout}s", -1)
-            return ToolResult(
-                proc.returncode == 0,
-                out.decode(errors="replace"),
-                err.decode(errors="replace"),
-                proc.returncode or 0,
-            )
+                result = ToolResult(False, "", f"{tool} timed out after {timeout}s", -1)
+            else:
+                result = ToolResult(
+                    proc.returncode == 0,
+                    out.decode(errors="replace"),
+                    err.decode(errors="replace"),
+                    proc.returncode or 0,
+                )
+        self.calls.append({"tool": tool, "backend": backend, "ok": result.ok})
+        return result
+
+
+def summarize_calls(calls: list[dict]) -> list[dict]:
+    """Collapse individual tool invocations into one row per tool and backend."""
+    agg: dict[tuple[str, str], dict] = {}
+    for c in calls:
+        key = (c.get("tool") or "", c.get("backend") or "")
+        row = agg.setdefault(key, {"tool": key[0], "backend": key[1], "calls": 0, "ok": 0})
+        row["calls"] += int(c.get("calls") or 1)
+        row["ok"] += int(c.get("ok") or 0)
+    return [agg[k] for k in sorted(agg)]

@@ -69,7 +69,7 @@ def test_merge_report_and_graphql(eng):  # noqa: F811
     (eng / "targets" / "acme" / "analysis.json").write_text(json.dumps(a))
 
     doc = write_merged(load_scope(eng))
-    assert doc["schema_version"] == "1.2"
+    assert doc["schema_version"] == "1.5"
     recs = {r["id"]: r for r in doc["tool_recommendations"]}
     assert recs["dnstwist"]["priority"] == "high"
     assert doc["targets"][0]["analysis_warnings"] == []

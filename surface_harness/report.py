@@ -15,6 +15,34 @@ def _md_escape(s: str | None) -> str:
     return (s or "").replace("|", "\\|").replace("\n", " ")
 
 
+def format_tokens(names: list[str] | None) -> str:
+    """API token names that were sent. Never a secret value."""
+    return ", ".join(names) if names else "none"
+
+
+def format_tools(calls: list[dict] | None) -> str:
+    """External tools the harness executed, with backend and call count."""
+    if not calls:
+        return "none"
+    parts = []
+    for c in calls:
+        tool = c.get("tool") or "?"
+        backend = c.get("backend") or "unknown"
+        n = int(c.get("calls") or 0)
+        parts.append(f"{tool} ({backend}, {n} call{'s' if n != 1 else ''})" if n else f"{tool} ({backend})")
+    return ", ".join(parts)
+
+
+def usage_table(model: str | None, tokens: list[str] | None, tools: list[dict] | None) -> list[str]:
+    return [
+        "| | |\n|---|---|",
+        f"| Model | `{_md_escape(model) or 'not recorded'}` |",
+        f"| Tokens used | {format_tokens(tokens)} |",
+        f"| Tools called | {format_tools(tools)} |",
+        "",
+    ]
+
+
 def _registrant(d) -> str:
     if d.whois.get("org"):
         return _md_escape(d.whois["org"])
@@ -59,6 +87,8 @@ def render_markdown(s, threshold, in_scope, review, live) -> str:
     L: list[str] = []
     w = L.append
     w(f"# Attack surface report: {', '.join(s.seeds)}\n")
+    meta = s.meta or {}
+    w("\n".join(usage_table(meta.get("model"), meta.get("tokens_used"), meta.get("tools_called"))))
     if s.org_names:
         w(f"**Organisation names used:** {', '.join(sorted(s.org_names))}\n")
     sev = {}

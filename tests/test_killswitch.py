@@ -9,6 +9,7 @@ import pytest
 
 from surface_harness.config import Config
 from surface_harness.engagement import write_merged
+from surface_harness.llm_usage import USAGE_FILE, USAGE_SCHEMA
 from surface_harness.models import ASSOCIATION_CAP, ApexDomain, Finding, Host, Surface
 from surface_harness.pipeline import KillSwitch, Pipeline
 from surface_harness.probe import http_probe
@@ -182,6 +183,20 @@ def _surface(detail: str, status: str = "complete") -> Surface:
     return s
 
 
+def _write_usage(run_dir):
+    (run_dir / USAGE_FILE).write_text(json.dumps({
+        "schema": USAGE_SCHEMA,
+        "schema_version": "1.0",
+        "complete": True,
+        "participants": [{"participant_id": "boss", "role": "boss"}],
+        "calls": [{
+            "call_id": "boss-1", "source": "test-provider", "participant_id": "boss",
+            "role": "boss", "model": "test-model", "input_tokens": 10,
+            "output_tokens": 5, "total_tokens": 15,
+        }],
+    }))
+
+
 def test_each_engagement_run_gets_its_own_directory(tmp_path):
     (tmp_path / "scope.yaml").write_text(SCOPE)
     sc = load_scope(tmp_path)
@@ -190,6 +205,9 @@ def test_each_engagement_run_gets_its_own_directory(tmp_path):
     assert first.parent == tmp_path and (first / "scope.yaml").read_text() == SCOPE
     assert sc.target_dir("acme") == first / "targets" / "acme"
     write_all(_surface("first run"), sc.target_dir("acme") / "runs" / "20261116-100000", 0.7)
+    # Merge succeeds even before llm-usage.json is written.
+    write_merged(sc)
+    _write_usage(first)
     (first / "summary.md").write_text("# Executive summary\n\nFirst.\n")
     (sc.target_dir("acme") / "analysis.json").write_text(json.dumps({
         "schema": "surface-harness/analysis", "target_id": "acme",
@@ -237,6 +255,7 @@ def test_graphql_serves_latest_run(tmp_path):
     sc = load_scope(tmp_path)
     sc.new_run()
     write_all(_surface("only run"), sc.target_dir("acme") / "runs" / "20261116-100000", 0.7)
+    _write_usage(sc.out_root)
     write_merged(sc)
     gql.load(tmp_path)
     r = gql.schema.execute_sync("{ targets { id status } }")

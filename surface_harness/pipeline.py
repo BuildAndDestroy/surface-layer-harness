@@ -43,7 +43,7 @@ from .related import RelatedDiscovery
 from .sources import UA, enumerate_passive
 from .takeover import assess
 from .tls_audit import audit_tls
-from .tools import ToolRunner
+from .tools import ToolRunner, summarize_calls
 from .udp_probe import udp_vpn_scan
 
 SENSITIVE_PORTS = {
@@ -109,6 +109,9 @@ class Pipeline:
                        "max_apexes": cfg.max_apexes, "exclude": cfg.exclude, "org_names": cfg.org_names,
                        "sources": cfg.sources, "tools": cfg.tools,
                        "api_keys_present": sorted(k for k in cfg.keys if k != "contact")},
+            "model": cfg.model,
+            "tokens_used": [],
+            "tools_called": [],
         }
         for sd in seeds:
             self.s.domains[sd] = ApexDomain(name=sd, seed=True, depth=0)
@@ -122,6 +125,12 @@ class Pipeline:
         stamped = f"{time.strftime('%H:%M:%S')} {msg}"
         self.s.log.append(stamped)
         self._log(stamped)
+
+    def _record_usage(self) -> None:
+        """Write the model, API token names, and tools this run actually used."""
+        self.s.meta["model"] = self.cfg.model
+        self.s.meta["tokens_used"] = sorted(self.cfg.tokens_used)
+        self.s.meta["tools_called"] = summarize_calls(self.runner.calls)
 
     # -- helpers ----------------------------------------------------------------
     def excluded(self, name: str) -> bool:
@@ -615,6 +624,7 @@ class Pipeline:
             self.report_blocked()
             return self.s
         finally:
+            self._record_usage()
             await src_client.aclose()
             await probe_client.aclose()
         self.s.meta.update(finished_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"), status="complete")

@@ -488,6 +488,8 @@ def _target(t: dict) -> Target:
 class Engagement:
     id: str
     client: str
+    model: str
+    usage: JSON
     authorization: JSON
     generated_at: str
     schema_version: str
@@ -501,7 +503,9 @@ class Query:
     def engagement(self) -> Engagement:
         d = STORE.doc  # type: ignore[union-attr]
         e = d["engagement"]
-        return Engagement(id=e["id"], client=e["client"], authorization=e.get("authorization") or {},
+        return Engagement(id=e["id"], client=e["client"], model=e.get("model") or "",
+                          usage=d.get("usage") or {},
+                          authorization=e.get("authorization") or {},
                           generated_at=d["generated_at"], schema_version=d["schema_version"],
                           cross_target=d.get("cross_target") or {}, summary_md=d.get("summary_md"))
 
