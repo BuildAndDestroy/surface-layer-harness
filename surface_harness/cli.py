@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
-import re
 import sys
 import time
 import warnings
@@ -96,7 +95,7 @@ def parse_args(argv: list[str] | None = None) -> Config:
     )
 
 
-SUBCOMMANDS = ("scan", "init", "new-run", "engagement", "merge", "serve", "doctor")
+SUBCOMMANDS = ("scan", "init", "new-run", "engagement", "merge", "finalize", "serve", "doctor")
 
 
 def _log_factory(verbose: bool):
@@ -149,7 +148,7 @@ def cmd_new_run(argv: list[str]) -> int:
 
 
 def cmd_init(argv: list[str]) -> int:
-    from .scope import SCOPE_TEMPLATE
+    from .scope import SCOPE_TEMPLATE, slugify
 
     p = argparse.ArgumentParser(prog="surface-harness init", description="Create an engagement directory + scope.yaml")
     p.add_argument("directory", help="e.g. engagements/acme-2026q4 (the last path part becomes the engagement id)")
@@ -160,7 +159,7 @@ def cmd_init(argv: list[str]) -> int:
     if scope.exists():
         p.error(f"{scope} already exists")
     d.mkdir(parents=True, exist_ok=True)
-    slug = re.sub(r"[^a-z0-9_-]", "-", d.name.lower()).strip("-") or "engagement"
+    slug = slugify(d.name)
     scope.write_text(SCOPE_TEMPLATE.format(engagement=slug, client=a.client.replace('"', "'")))
     print(f"created {scope} - edit targets and authorization, then: surface-harness engagement {d}")
     return 0
@@ -168,6 +167,7 @@ def cmd_init(argv: list[str]) -> int:
 
 def cmd_engagement(argv: list[str]) -> int:
     from .engagement import run_engagement, write_merged
+    from .llm_usage import LlmUsageError
     from .scope import ScopeError, load_scope
 
     p = argparse.ArgumentParser(prog="surface-harness engagement",
@@ -199,7 +199,10 @@ def cmd_engagement(argv: list[str]) -> int:
     for r in runs:
         print(r)
     if not a.no_merge:
-        write_merged(scope)
+        try:
+            write_merged(scope)
+        except LlmUsageError as e:
+            p.error(str(e))
         print(f"\nEngagement report: {scope.out_root / 'report.html'}", file=sys.stderr)
     from .engagement import _load
     killed = [r for r in runs if _load(r / "surface.json").get("meta", {}).get("status") == "killed"]
@@ -208,6 +211,7 @@ def cmd_engagement(argv: list[str]) -> int:
 
 def cmd_merge(argv: list[str]) -> int:
     from .engagement import write_merged
+    from .llm_usage import LlmUsageError
     from .scope import ScopeError, load_scope
 
     p = argparse.ArgumentParser(prog="surface-harness merge",
@@ -219,12 +223,63 @@ def cmd_merge(argv: list[str]) -> int:
         scope = load_scope(a.scope, read_only=True)
     except ScopeError as e:
         p.error(str(e))
-    doc = write_merged(scope)
+    try:
+        doc = write_merged(scope)
+    except LlmUsageError as e:
+        p.error(str(e))
     for t in doc["targets"]:
         warn = f"  analysis warnings: {t['analysis_warnings']}" if t["analysis_warnings"] else ""
         print(f"{t['id']:<24} {t['status']:<10} {t['run_dir'] or '-'}{warn}", file=sys.stderr)
     for f in ("report.html", "report.md", "engagement.json", "graph.html", "graph.json", "graph.cypher"):
         print(scope.out_root / f)
+    return 0
+
+
+def cmd_finalize(argv: list[str]) -> int:
+    """Validate model-run.json (and llm-usage.json when present), then mark the run finalized."""
+    import json
+
+    from .llm_usage import USAGE_FILE, LlmUsageError, load_usage, validate_model_run
+    from .scope import ScopeError, load_scope
+
+    p = argparse.ArgumentParser(
+        prog="surface-harness finalize",
+        description="Validate model-run.json and LLM token usage (exact or estimated), then write finalized.json.",
+    )
+    p.add_argument("scope", help="dated engagement run directory")
+    a = p.parse_args(argv)
+    try:
+        scope = load_scope(a.scope, read_only=True)
+    except ScopeError as e:
+        p.error(str(e))
+    run_dir = scope.out_root
+    try:
+        missing_outputs = [name for name in ("engagement.json", "report.md") if not (run_dir / name).exists()]
+        if missing_outputs:
+            raise LlmUsageError(
+                f"{run_dir}: merge must succeed before finalization; missing {', '.join(missing_outputs)}"
+            )
+        usage = load_usage(run_dir)
+        model_path = run_dir / "model-run.json"
+        if not model_path.exists():
+            raise LlmUsageError(f"{model_path} is required before finalization")
+        model_run = json.loads(model_path.read_text())
+        llm_usage_status = validate_model_run(model_run, usage, str(model_path))
+    except (json.JSONDecodeError, LlmUsageError) as e:
+        p.error(str(e))
+    receipt = {
+        "schema": "surface-harness/finalization",
+        "schema_version": "1.0",
+        "run": scope.run,
+        "llm_usage": llm_usage_status,
+    }
+    if usage is not None:
+        receipt["usage_file"] = USAGE_FILE
+        method = usage.get("estimation_method") or usage.get("method")
+        if method:
+            receipt["estimation_method"] = method
+    (run_dir / "finalized.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    print(run_dir / "finalized.json")
     return 0
 
 
@@ -292,7 +347,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         cmd = "scan"  # backwards compatible: `surface-harness acme.com`
     return {"scan": cmd_scan, "init": cmd_init, "new-run": cmd_new_run, "engagement": cmd_engagement,
-            "merge": cmd_merge, "serve": cmd_serve, "doctor": cmd_doctor}[cmd](argv)
+            "merge": cmd_merge, "finalize": cmd_finalize, "serve": cmd_serve, "doctor": cmd_doctor}[cmd](argv)
 
 
 if __name__ == "__main__":

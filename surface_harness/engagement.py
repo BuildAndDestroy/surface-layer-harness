@@ -11,13 +11,14 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from .llm_usage import ACCOUNTING_EXACT, aggregate_usage, load_usage
 from .pipeline import Pipeline
 from .recommend import recommend_for_engagement, recommend_for_run
 from .recommend import render_markdown as render_recommendations
-from .report import write_all
+from .report import format_tokens, format_tools, write_all
 from .scope import Scope, Target
 
-ENGAGEMENT_SCHEMA_VERSION = "1.2"  # 1.1: tool_recommendations; 1.2: run, kill-switch metadata
+ENGAGEMENT_SCHEMA_VERSION = "1.5"  # 1.5: LLM token usage (exact or estimated)
 ANALYSIS_SCHEMA = "surface-harness/analysis"
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
@@ -100,6 +101,19 @@ def _validate_analysis(a: dict, tid: str) -> list[str]:
     return problems
 
 
+def _aggregate_usage(targets: list[dict], model: str) -> dict:
+    """Model from the scope, plus the API tokens and tools each target run actually used."""
+    tokens = sorted({name for t in targets for name in ((t.get("meta") or {}).get("tokens_used") or [])})
+    agg: dict[tuple[str, str], dict] = {}
+    for t in targets:
+        for c in (t.get("meta") or {}).get("tools_called") or []:
+            key = (c.get("tool") or "", c.get("backend") or "")
+            row = agg.setdefault(key, {"tool": key[0], "backend": key[1], "calls": 0, "ok": 0})
+            row["calls"] += int(c.get("calls") or 0)
+            row["ok"] += int(c.get("ok") or 0)
+    return {"model": model, "tokens_used": tokens, "tools_called": [agg[k] for k in sorted(agg)]}
+
+
 def _summary(run: dict) -> dict[str, Any]:
     thr = (run.get("meta", {}).get("config") or {}).get("threshold", 0.7)
     domains = run.get("domains", {})
@@ -157,15 +171,20 @@ def merge(scope: Scope) -> dict:
             entry["analysis_warnings"] = _validate_analysis(a, t.id) if a else ["analysis.json is not valid JSON"]
         targets_out.append(entry)
 
+    llm_usage = load_usage(scope.out_root)
     multi = lambda m: {k: sorted(v) for k, v in sorted(m.items()) if len(v) > 1}  # noqa: E731
+    usage = _aggregate_usage(targets_out, scope.model)
+    if llm_usage is not None:
+        usage["llm_tokens"] = aggregate_usage(llm_usage)
     doc = {
         "schema": "surface-harness/engagement",
         "schema_version": ENGAGEMENT_SCHEMA_VERSION,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "run": scope.run,  # dated run directory this document describes (None = legacy layout)
-        "engagement": {"id": scope.engagement, "client": scope.client,
+        "engagement": {"id": scope.engagement, "client": scope.client, "model": scope.model,
                        "authorization": scope.authorization, "defaults": scope.defaults,
                        "exclude": scope.exclude},
+        "usage": usage,
         "summary_md": (root / "summary.md").read_text() if (root / "summary.md").exists() else None,
         "targets": targets_out,
         # What else is needed for a holistic picture: harness coverage gaps + complementary tools,
@@ -210,6 +229,16 @@ def render_report(doc: dict, root: Path) -> str:
     w(f"# Attack surface assessment: {e['client']}\n")
     w("| | |\n|---|---|")
     w(f"| Engagement | `{e['id']}` |")
+    usage = doc.get("usage") or {}
+    model = usage.get("model") or e.get("model") or ""
+    w(f"| Model | `{_esc(model) or 'not recorded'}` |")
+    llm_tokens = usage.get("llm_tokens")
+    if llm_tokens:
+        label = "exact" if llm_tokens.get("accounting") == ACCOUNTING_EXACT else "estimated"
+        w(f"| LLM tokens | {llm_tokens['input']:,} input + {llm_tokens['output']:,} output = "
+          f"{llm_tokens['total']:,} total ({label}) |")
+    w(f"| Tokens used | {format_tokens(usage.get('tokens_used'))} |")
+    w(f"| Tools called | {format_tools(usage.get('tools_called'))} |")
     if doc.get("run"):
         w(f"| Run | `{doc['run']}` |")
     w(f"| Authorization | {_esc(auth.get('reference'))} |")

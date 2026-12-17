@@ -94,6 +94,7 @@ $EDITOR engagements/acme-2026q4/scope.yaml                                      
 ```yaml
 engagement: acme-2026q4
 client: "Acme Holdings"
+model: grok-4.7                            # AI model running this harness; recorded with the run
 authorization:
   reference: "SOW-1234 signed 2026-11-01"   # required
   window: "2026-11-10 to 2026-11-24"
@@ -129,6 +130,8 @@ engagements/<id>/
     report.html                          work queue: what to do about each finding
     report.md                            ONE consolidated report
     engagement.json                      ONE machine-readable document (versioned schema)
+    llm-usage.json                       LLM token usage (exact provider-reported or documented estimate)
+    model-run.json | finalized.json      validated run metadata and finalization receipt
     graph.json | graph.cypher | graph.html
 ```
 
@@ -166,6 +169,38 @@ to pursue next and records the answer in `summary.md`. Subagents can't ask you a
 pass target-specific tool needs to the boss through `analysis.json → tool_recommendations`. Restart Claude Code after cloning so the
 agent and command are picked up.
 
+### LLM token accounting
+
+The harness has no LLM provider dependency, so the boss/orchestrator can record token usage in
+`<run>/llm-usage.json` with schema `surface-harness/llm-usage` version `1.0`. Exact
+provider-reported counts (`"accounting": "provider-reported-exact"`, the default) are preferred
+whenever the host/orchestrator exposes them. When the host (such as Cursor) does not expose exact
+per-call provider counts, clearly labeled estimates (`"accounting": "estimated"` with a documented
+`estimation_method`) are accepted so runs are not blocked while estimates are never misrepresented
+as exact counts.
+
+`llm-usage.json` contains a `participants` inventory (`boss` plus every dispatched `subagent`),
+`complete: true`, and `calls` entries with unique `call_id`, `source`, `participant_id`, `role`
+(`boss`, `subagent`, or `attacker`), `model`, and non-negative integer `input_tokens`,
+`output_tokens`, and `total_tokens` (with `total_tokens == input_tokens + output_tokens`).
+Optional `cache_read_tokens`, `cache_write_tokens`, and `reasoning_tokens` are informational
+breakdowns already included in canonical input/output and are not added again.
+
+`merge` succeeds with or without `llm-usage.json`. When `llm-usage.json` is present, `merge`
+validates its structure, deduplicates by `call_id`, adds the aggregate, `accounting` label,
+`estimation_method` (if estimated), and provenance to `engagement.json → usage.llm_tokens`, and
+labels the `report.md` token row `(exact)` or `(estimated)` accordingly. After writing
+`model-run.json`, run:
+
+```bash
+surface-harness finalize <run>
+```
+
+Finalization validates `model-run.json` (`llm_tokens` and every `subagents[].llm_tokens` must be
+non-negative integers with `total == input + output`, and must match `llm-usage.json` when
+present) and writes `finalized.json` with `"llm_usage": "validated-exact"` for exact provider
+accounting or `"llm_usage": "estimated"` for estimated accounting.
+
 ### Template prompt
 
 Use this when you don't want the slash command, or to adapt it in another orchestrator. Replace
@@ -178,45 +213,75 @@ ENGAGEMENT DIR: {{engagements/<id>}}
 MODE OVERRIDE:  {{none | passive | standard | active}}
 MAX PARALLEL:   {{4}}
 
-1. Pre-flight. Read {{dir}}/scope.yaml. Stop and ask me if authorization.reference is missing,
-   if today is outside authorization.window, or if active mode is requested without
-   authorization.active_testing: true. Check that `.venv/bin/surface-harness --help` works (or
-   that the surface-harness:latest Docker image exists). List the targets. Run
-   `.venv/bin/surface-harness doctor {{dir}} --json`; if it reports coverage_gaps, show them and
-   ask me which to close (keys are exported by me, never pasted into chat; only I change
-   authorization). Record the gaps I accept.
+1. Pre-flight. Read {{dir}}/scope.yaml. authorization.reference must be present; stop and ask me
+   if it is missing. If authorization.window is missing, stop and ask me whether that is
+   intentional before new-run or any scan. Do not treat a missing window as inside the window.
+   If the window is set and today is outside it, stop. Only I edit authorization. Active mode
+   still requires authorization.active_testing: true; stop if it is requested without that.
+   Check that `.venv/bin/surface-harness --help` works (or that the surface-harness:latest
+   Docker image exists). List the targets. Run
+   `.venv/bin/surface-harness doctor {{dir}} --json`. Show the coverage gaps and ask me which
+   to close before fan-out. Keep the gap ids I accept and record them in {{run}}/summary.md.
+   Before reporting that Shodan, Censys, or subfinder keys are missing, check
+   {{dir}}/provider-config.yaml and the environment (including
+   ~/.config/subfinder/provider-config.yaml). Never ask me to paste a key. Record a tool as
+   not run when the binary or key is absent. Do not install binaries unless I explicitly say to.
 
-2. Fan out. Create this run's directory with `.venv/bin/surface-harness new-run {{dir}}` (it
+2. Jira, before new-run. Read the harness-jira-subtask skill. If jira.parent is missing, stop
+   and ask me for the parent key. Do not guess a parent or skip the subtask. Create or reuse
+   the subtask, copy the inherited fields, and move it to In Progress before any target scan.
+   Do not open a second subtask for the same commit and run. The summary starts with
+   "Attack Surface - Test Model <model name>" (example: Attack Surface - Test Model grok 4.7),
+   then the engagement id, run id, and short SHA.
+
+3. Fan out. Create this run's directory with `.venv/bin/surface-harness new-run {{dir}}` (it
    prints {{run}} = {{dir}}/<YYYYMMDD-HHMMSS>; all output of this run goes under it). For each
    target, dispatch a `surface-recon` subagent with: the engagement dir, {{run}}, the target id
-   and the mode override. Send all dispatches of a batch in ONE message so they run in
-   parallel, at most MAX PARALLEL per batch.
+   and the mode override. Tell it to start the harness detached inside the run directory, so
+   an aborted waiter does not kill the scan. From the repo root (where `.venv` is), pass
+   {{run}}, not the engagement dir. PYTHONUNBUFFERED=1, setsid/nohup, append the log to
+   {{run}}/harness-<target>.log, and write the pid to {{run}}/harness-<target>.pid:
 
-3. Barrier. Wait until EVERY subagent has reported back before continuing (and between batches).
-   Never merge or summarise partial results. Re-dispatch a failed target once, then record it
-   as failed. A target with status `killed` hit the third-party kill-switch: never re-dispatch
-   it or edit scope.yaml to get past it; show me the reason and ask.
+   PYTHONUNBUFFERED=1 setsid nohup .venv/bin/surface-harness engagement {{run}} --target <id> --no-merge [--mode MODE] >> {{run}}/harness-<target>.log 2>&1 & echo $! > {{run}}/harness-<target>.pid
 
-4. Merge: `.venv/bin/surface-harness merge {{run}}`. If it prints analysis warnings, fix that
+   Then wait on that pid until the harness exits. Do not use a background shell that returns
+   immediately (block_until_ms 0); those launches were aborted in under a second. Send all
+   dispatches of a batch in ONE message so they run in parallel, at most MAX PARALLEL per batch.
+
+4. Barrier. Wait until EVERY subagent has reported back before continuing (and between batches).
+   Never merge or summarise partial results. If a waiter is aborted, check the pid and wait
+   again. Never start a second harness for that run and target while the pid is alive. Never
+   kill a live harness to check status. Do not analyse a checkpoint whose meta.status is still
+   running. A target that exits killed (exit 3 / KILL-SWITCH) is not retried, and scope.yaml
+   is not edited to get past it; show me the reason and ask. Any other failure is
+   re-dispatched once, then recorded as failed.
+
+5. Merge: `.venv/bin/surface-harness merge {{run}}`. If it prints analysis warnings, fix that
    target's analysis.json to match the schema (or re-dispatch its agent), then merge again.
 
-5. Cross-target review. Read {{run}}/engagement.json and write {{run}}/summary.md, starting with
+6. Cross-target review. Read {{run}}/engagement.json and write {{run}}/summary.md, starting with
    "# Executive summary". Cover: scope and method; the top risks across all targets, ranked,
    with target ids; scope questions for the client (all needs-client-confirmation decisions,
    and the third-party domains the kill-switch held back);
-   meaningful overlaps between targets (not CDNs); coverage gaps (missing API keys, failed
-   targets, errored sources); "## Recommended tools" from engagement.json tool_recommendations
-   (high and medium, one line each: tool, targets, why, what it needs).
+   meaningful overlaps between targets (not CDNs); coverage gaps (the accepted gap ids,
+   missing API keys, failed targets, errored sources, tools not run); "## Recommended tools"
+   from engagement.json tool_recommendations (high and medium, one line each: tool, targets,
+   why, what it needs).
 
-6. Merge once more. Ask me which recommended tools to pursue next. Don't run a tool outside the
+7. Merge once more. Ask me which recommended tools to pursue next. Don't run a tool outside the
    harness unless I approve it and the authorization covers it. Record my choices under
    "## Agreed next steps" in summary.md, merge again, then reply with the paths to report.html,
-   report.md, engagement.json and graph.html, plus a 5-line summary.
+   report.md, engagement.json and graph.html, plus a 5-line summary. Record LLM token usage for
+   the boss and every subagent in {{run}}/llm-usage.json: use exact provider-reported counts
+   (`accounting: "provider-reported-exact"`) when exposed, or a documented estimate
+   (`accounting: "estimated"` with `estimation_method`, e.g. from transcripts/context metadata)
+   when the host does not expose exact provider counts. model-run.json cost is supplied by me.
+   Validate model-run.json with `surface-harness finalize {{run}}` before transitioning Jira Done.
 
 Rules: you coordinate and the subagents scan. Stay within scope.yaml and its exclude lists. No
 exploitation, logins, fuzzing or brute force. Never pivot on registered agents or WHOIS privacy
 proxies. Never send anything to a third party (customers, tenants, vendors). Keep all output
-inside this run's directory.
+inside this run's directory. Only I edit authorization.
 ```
 
 Each subagent's prompt from the boss only needs the variable parts, for example: *"Engagement
@@ -247,7 +312,8 @@ of each target inside one engagement run directory, plus `analysis.json`/`analys
   - *Next steps*: recommended tools, what each needs and the command that enables it.
 
 - **`report.md`**: one document for the client. It contains the engagement header and
-  authorization, the executive summary, a targets overview, a single findings table across all
+  authorization, the AI model, the API tokens used, and the tools called, the executive summary,
+  a targets overview, a single findings table across all
   targets (analyst-validated and raw harness findings), cross-target overlap, **recommended tools
   for a complete picture**, and then a section
   per target (analyst notes, scope decisions, company records, findings, domains, live hosts,
@@ -257,7 +323,8 @@ of each target inside one engagement run directory, plus `analysis.json`/`analys
 ```jsonc
 {
   "schema": "surface-harness/engagement", "schema_version": "1.0", "generated_at": "...",
-  "engagement": { "id", "client", "authorization", "defaults", "exclude" },
+  "engagement": { "id", "client", "model", "authorization", "defaults", "exclude" },
+  "usage": { "model", "tokens_used", "tools_called", "llm_tokens" }, // 1.5; aggregate + accounting + provenance
   "summary_md": "...",                       // boss agent's executive summary
   "targets": [{
     "id", "name", "domains", "org", "status",  // status: complete | interrupted | failed | missing

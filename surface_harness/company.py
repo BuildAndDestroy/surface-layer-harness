@@ -414,6 +414,7 @@ class Registries:
         token = self.cfg.keys.get("opencorporates")
         if not token:
             return []
+        self.cfg.note_token("opencorporates")
         base = "https://api.opencorporates.com/v0.4"
         data = await self._get(f"{base}/companies/search",
                                params={"q": name, "api_token": token, "per_page": "50"})

@@ -265,6 +265,7 @@ class RelatedDiscovery:
         key = self.cfg.keys.get("whoisxml")
         if not key:
             return
+        self.cfg.note_token("whoisxml")
         try:
             r = await self.client.post(
                 "https://reverse-whois.whoisxmlapi.com/api/v2",

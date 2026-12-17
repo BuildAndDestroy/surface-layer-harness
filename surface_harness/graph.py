@@ -103,7 +103,8 @@ class Graph:
 def build_graph(doc: dict) -> Graph:
     g = Graph()
     eng = doc["engagement"]
-    eid = g.node(f"engagement:{eng['id']}", "Engagement", eng["client"], id_slug=eng["id"])
+    eid = g.node(f"engagement:{eng['id']}", "Engagement", eng["client"], id_slug=eng["id"],
+                 model=eng.get("model"))
 
     for t in doc["targets"]:
         tid = t["id"]

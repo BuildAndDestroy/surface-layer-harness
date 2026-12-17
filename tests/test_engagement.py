@@ -28,6 +28,7 @@ from surface_harness.scope import ScopeError, load_scope
 SCOPE = """
 engagement: test-eng
 client: "Test Client"
+model: grok-4.7
 authorization: {reference: "SOW-1", active_testing: false}
 defaults: {mode: standard, depth: 1, threshold: 0.7}
 exclude: [vendor.com]
@@ -47,6 +48,8 @@ targets:
 def fake_surface(seed: str, shared_ip: str, tid: str) -> Surface:
     s = Surface(seeds=[seed])
     s.meta = {"status": "complete", "started_at": "2026-11-09T10:00:00", "target_id": tid,
+              "model": "grok-4.7", "tokens_used": ["whoisxml"],
+              "tools_called": [{"tool": "subfinder", "backend": "local", "calls": 2, "ok": 2}],
               "config": {"threshold": 0.7}}
     s.domains[seed] = ApexDomain(seed, seed=True)
     cand = ApexDomain("cand-" + seed)
@@ -105,10 +108,24 @@ def test_scope_validation(tmp_path):
         load_scope(tmp_path)
     (tmp_path / "scope.yaml").write_text(SCOPE)
     sc = load_scope(tmp_path)
+    assert sc.model == "grok-4.7"
     cfg = sc.config_for(sc.target("acme"))
     assert cfg.exclude == ["vendor.com"] and cfg.out_dir.endswith("targets/acme/runs")
     with pytest.raises(ScopeError, match="active_testing"):
         sc.config_for(sc.target("acme"), mode="active")
+
+
+def test_slug_allows_period_and_underscore(tmp_path):
+    text = SCOPE.replace("engagement: test-eng", "engagement: example_2026q4_model4.7")
+    text = text.replace("id: acme", "id: example_com", 1)
+    (tmp_path / "scope.yaml").write_text(text)
+    sc = load_scope(tmp_path)
+    assert sc.engagement == "example_2026q4_model4.7"
+    assert sc.target("example_com").id == "example_com"
+    for bad in ("..", "grok..4", "has space", "Grok", "ends."):
+        (tmp_path / "scope.yaml").write_text(SCOPE.replace("engagement: test-eng", f"engagement: {bad}"))
+        with pytest.raises(ScopeError, match="lowercase slug"):
+            load_scope(tmp_path)
 
 
 def test_merge_report_graph(eng):
@@ -122,7 +139,16 @@ def test_merge_report_graph(eng):
     assert doc["cross_target"]["shared_ips"] == {"1.1.1.1": ["acme", "beta"]}
 
     report = (eng / "report.md").read_text()
+    assert doc["engagement"]["model"] == "grok-4.7"
+    assert doc["usage"] == {
+        "model": "grok-4.7",
+        "tokens_used": ["whoisxml"],
+        "tools_called": [{"tool": "subfinder", "backend": "local", "calls": 4, "ok": 4}],
+    }
     assert report.startswith("# Attack surface assessment: Test Client")
+    assert "| Model | `grok-4.7` |" in report
+    assert "| Tokens used | whoisxml |" in report
+    assert "| Tools called | subfinder (local, 4 calls) |" in report
     assert "## Executive summary" in report and "Two targets reviewed." in report
     assert "| high | `acme` | confirmed | Takeover |" in report
     assert "### Analyst notes" in report and "#### Detail" in report  # demoted headings
@@ -151,7 +177,7 @@ def test_graphql(eng):
     write_merged(load_scope(eng))
     gql.load(eng)
     r = gql.schema.execute_sync("""{
-      engagement { client authorization }
+      engagement { client model usage authorization }
       targets { id status summary findings(minSeverity: "high") { origin severity detail }
                 entities { name agentName agentCommercial officers { name role } } }
       hosts(tech: "jenkins") { name targetId http { status title } }
@@ -173,6 +199,9 @@ def test_graphql(eng):
     assert r.errors is None, r.errors
     d = r.data
     assert d["engagement"]["client"] == "Test Client"
+    assert d["engagement"]["model"] == "grok-4.7"
+    assert d["engagement"]["usage"]["tokens_used"] == ["whoisxml"]
+    assert d["engagement"]["usage"]["tools_called"][0]["tool"] == "subfinder"
     acme = d["targets"][0]
     assert acme["findings"] == [{"origin": "analyst", "severity": "high", "detail": "Takeover"}]
     assert acme["entities"][0]["agentCommercial"] is True

@@ -421,7 +421,10 @@ async def collect(s: Surface, cfg: Config, client: httpx.AsyncClient, runner,
     person_names = [o.name for c in s.companies for o in c.officers if o.name]
 
     findings: list[Finding] = []
-    breaches, breach_findings = await breach_exposure(client, domains, cfg.keys.get("hibp", ""), log)
+    hibp_key = cfg.keys.get("hibp", "")
+    if hibp_key:
+        cfg.note_token("hibp")
+    breaches, breach_findings = await breach_exposure(client, domains, hibp_key, log)
     findings += breach_findings
 
     email_formats: list = []

@@ -56,14 +56,22 @@ class Config:
     verbose: bool = False
     engagement: str | None = None  # set when run from an engagement scope
     target_id: str | None = None
+    model: str = ""  # AI model running this harness, from scope.yaml
 
-    # Optional API keys, read from the environment.
+    # Optional API keys, read from the environment. Values never go into reports.
     keys: dict[str, str] = field(default_factory=dict)
+    # Names of API tokens actually sent during this run (not the secret values).
+    tokens_used: set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         for env, name in API_KEYS:
             if os.environ.get(env) and name not in self.keys:
                 self.keys[name] = os.environ[env]
+
+    def note_token(self, name: str) -> None:
+        """Record that an API token was sent. Stores the name only."""
+        if name and name != "contact":
+            self.tokens_used.add(name)
 
     @property
     def http_probe(self) -> bool:

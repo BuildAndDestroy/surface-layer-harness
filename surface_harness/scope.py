@@ -30,8 +30,21 @@ from .config import MODES, Config
 from .models import ASSOCIATION_CAP
 from .networks import validate_asns, validate_networks
 
-SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+# Periods and underscores are allowed so model versions (grok4.7) and dated ids can be engagement names.
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,62}$")
 RUN_RE = re.compile(r"^\d{8}-\d{6}(-\d+)?$")
+
+
+def valid_slug(value: str) -> bool:
+    """Lowercase slug: letters, digits, and `.`, `_`, `-`. No empty labels or `..`."""
+    return bool(SLUG_RE.match(value)) and ".." not in value and not value.endswith(".")
+
+
+def slugify(name: str) -> str:
+    """Turn a directory name into an engagement id, keeping `.` and `_`."""
+    slug = re.sub(r"[^a-z0-9._-]", "-", name.lower())
+    slug = re.sub(r"\.{2,}", ".", slug).strip(".-")
+    return slug or "engagement"
 
 
 def run_names(root: Path) -> list[str]:
@@ -65,6 +78,7 @@ class Scope:
     path: Path
     engagement: str
     client: str
+    model: str  # AI model running this harness; recorded with the run
     authorization: dict
     defaults: dict
     exclude: list[str]
@@ -130,6 +144,7 @@ class Scope:
                              f"in {self.path}")
         return Config(
             seeds=list(t.domains), org_names=list(t.org), mode=mode, authorized=self.active_allowed,
+            model=self.model,
             networks=list(t.networks), asns=list(t.asns),
             max_depth=t.depth if t.depth is not None else d.get("depth", 1),
             expand_threshold=t.threshold if t.threshold is not None else d.get("threshold", 0.7),
@@ -169,8 +184,8 @@ def load_scope(path: str | Path, *, read_only: bool = False) -> Scope:
     for key in ("engagement", "client", "targets"):
         if not raw.get(key):
             raise ScopeError(f"{p}: missing required key '{key}'")
-    if not SLUG_RE.match(str(raw["engagement"])):
-        raise ScopeError(f"{p}: engagement id must be a lowercase slug (a-z0-9_-)")
+    if not valid_slug(str(raw["engagement"])):
+        raise ScopeError(f"{p}: engagement id must be a lowercase slug (a-z0-9._-)")
     auth = raw.get("authorization") or {}
     if not auth.get("reference"):
         raise ScopeError(f"{p}: authorization.reference is required (SOW / contract / ticket id)")
@@ -178,8 +193,8 @@ def load_scope(path: str | Path, *, read_only: bool = False) -> Scope:
     targets, seen = [], set()
     for i, t in enumerate(raw["targets"]):
         tid = str(t.get("id", ""))
-        if not SLUG_RE.match(tid):
-            raise ScopeError(f"{p}: targets[{i}].id must be a lowercase slug")
+        if not valid_slug(tid):
+            raise ScopeError(f"{p}: targets[{i}].id must be a lowercase slug (a-z0-9._-)")
         if tid in seen:
             raise ScopeError(f"{p}: duplicate target id '{tid}'")
         seen.add(tid)
@@ -197,14 +212,16 @@ def load_scope(path: str | Path, *, read_only: bool = False) -> Scope:
             threshold=t.get("threshold"), notes=t.get("notes") or "",
         ))
     return Scope(path=(root / "scope.yaml").resolve(), engagement=str(raw["engagement"]),
-                 client=str(raw["client"]), authorization=auth, defaults=raw.get("defaults") or {},
+                 client=str(raw["client"]), model=str(raw.get("model") or "").strip(),
+                 authorization=auth, defaults=raw.get("defaults") or {},
                  exclude=list(raw.get("exclude") or []), targets=targets, run=run)
 
 
 SCOPE_TEMPLATE = """\
 # Engagement scope. One file per client contract; keep each client in its own directory.
-engagement: {engagement}          # lowercase slug, used for directory names
+engagement: {engagement}          # lowercase slug (a-z0-9._-), used for directory names
 client: "{client}"
+model: ""                 # AI model running this harness (e.g. grok-4.7); recorded with the run
 authorization:
   reference: "SOW/contract/ticket id"   # required
   contact: "client point of contact"
@@ -218,7 +235,7 @@ defaults:
   pivot_subsidiaries: false
 exclude: []             # never touched, for every target (e.g. third-party SaaS the client doesn't own)
 targets:
-  - id: example         # lowercase slug
+  - id: example         # lowercase slug (a-z0-9._-)
     name: "Example Corp"
     domains: [example.com]
     org: ["Example Corporation"]
