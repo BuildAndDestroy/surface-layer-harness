@@ -77,9 +77,12 @@ def validate_usage(doc: Any, source: str = USAGE_FILE) -> dict:
             f"{source}: accounting must be one of {sorted(VALID_ACCOUNTING)}, got {accounting!r}"
         )
     for meta_field in ("estimation_method", "method", "notes"):
-        if meta_field in doc and doc[meta_field] is not None:
-            if not isinstance(doc[meta_field], str) or not doc[meta_field].strip():
-                raise LlmUsageError(f"{source}: {meta_field} must be a non-empty string when present")
+        if (
+            meta_field in doc
+            and doc[meta_field] is not None
+            and (not isinstance(doc[meta_field], str) or not doc[meta_field].strip())
+        ):
+            raise LlmUsageError(f"{source}: {meta_field} must be a non-empty string when present")
 
     participants = doc.get("participants")
     if not isinstance(participants, list) or not participants:
